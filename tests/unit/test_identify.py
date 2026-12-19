@@ -300,6 +300,24 @@ def test_indented_semicolon_imports() -> None:
     assert not imports_in_code("def f():\n    import os; import sys  # isort: skip\n")
 
 
+def test_semicolon_after_parenthesized_import_starts_a_new_statement() -> None:
+    """The text after ``);`` is not part of the import and is handled on its own."""
+    assert [str(i) for i in imports_in_code("from pkg import (\n    item,\n); x = 1\n")] == [
+        ":1 from pkg import item"
+    ]
+    assert [str(i) for i in imports_in_code("from pkg import (\n    item,\n); import os\n")] == [
+        ":1 from pkg import item",
+        ":3 import os",
+    ]
+    assert [
+        str(i)
+        for i in imports_in_code("def f():\n    from pkg import (\n        item); import os\n")
+    ] == [
+        ":2 indented from pkg import item",
+        ":3 indented import os",
+    ]
+
+
 def test_lazy_imports_identify_underlying_statement() -> None:
     """PEP 810 lazy imports are identified as the import statement after the ``lazy`` prefix."""
     lazy_from = imports_in_code("lazy from x import y\n")

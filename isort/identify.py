@@ -9,6 +9,7 @@ from typing import NamedTuple, TextIO
 
 from ._parse_utils import (
     _ImportType,
+    closes_parenthesized_import,
     collect_import_continuation,
     import_type,
     normalize_from_import_string,
@@ -61,7 +62,22 @@ def imports(
     in_quote = ""
 
     indexed_input = enumerate(input_stream)
-    for index, raw_line in indexed_input:
+    # Statements that continue after a semicolon on a consumed continuation line,
+    # kept with the index of the line they came from so line numbers stay correct.
+    pending_lines: list[tuple[int, str, bool]] = []
+    indented_override: bool | None = None
+    while True:
+        if pending_lines:
+            index, raw_line, indented_override = pending_lines.pop(0)
+        else:
+            try:
+                index, raw_line = next(indexed_input)
+            except StopIteration:
+                break
+            indented_override = None
+        statement_indented = (
+            indented_override if indented_override is not None else raw_line.startswith((" ", "\t"))
+        )
         (skipping_line, in_quote) = skip_line(raw_line, in_quote=in_quote)
 
         if top_only and not in_quote and raw_line.startswith(STATEMENT_DECLARATIONS):
@@ -115,16 +131,32 @@ def imports(
             identified_import = partial(
                 Import,
                 index + 1,  # line numbers use 1 based indexing
-                raw_line.startswith((" ", "\t")),
+                statement_indented,
                 file_path=file_path,
             )
 
-            _, import_string, _ = collect_import_continuation(
+            continuation_index = index
+
+            def _get_next_line() -> tuple[str, str | None]:
+                nonlocal continuation_index
+                continuation_index, next_line = next(indexed_input)
+                return parse_comments(next_line)
+
+            line, import_string, extra_lines = collect_import_continuation(
                 line,
                 import_string,
-                # We can disregard `index` here because it is no longer accessed after this line.
-                lambda: parse_comments(next(indexed_input)[1]),
+                _get_next_line,
             )
+
+            # A semicolon after the closing parenthesis ends the import; the rest of
+            # the line is a separate statement and must not become import names.
+            if extra_lines and ";" in line and closes_parenthesized_import(line):
+                import_head, _, statement_tail = line.partition(";")
+                import_string = import_string[: -len(line)] + import_head
+                if statement_tail.strip():
+                    pending_lines.append(
+                        (continuation_index, statement_tail.strip(), statement_indented)
+                    )
 
             if type_of_import is _ImportType.FROM:
                 import_string = normalize_from_import_string(import_string)
